@@ -22,8 +22,43 @@ struct DayUsage: Codable, Hashable {
     /// The label of the limit `used` is a share of: "Week", "Month", "Day".
     var window: String = "Week"
 
+    // Past activity (v5.1): days before TAB was installed, estimated from the apps' own local logs.
+    // All optional, so history files saved before keep loading with no migration.
+
+    /// True for a day estimated from local logs. TAB never overwrites a day it tracked live.
+    var estimated: Bool? = nil
+    /// The day's `used` and `peakSession` come from limits the app wrote in its own logs (Codex),
+    /// so they are a real share of the limit. Claude Code's logs have tokens only.
+    var percentFromLogs: Bool? = nil
+    /// Tokens in the logs that day. Counts only, never text.
+    var tokens: TokenCounts? = nil
+    /// The model with the most tokens that day ("claude-opus-5-5").
+    var model: String? = nil
+    /// Sessions (conversations) in the logs that day.
+    var logSessions: Int? = nil
+
     var sessions: Int { sessionWindows.count }
-    var isEmpty: Bool { used < 0.05 && (peakSession ?? 0) < 0.5 && !hitLimit }
+    var isEstimated: Bool { estimated == true }
+    /// The share of the limit is known: a live day, or a Codex day with limits in its logs.
+    var knowsPercent: Bool { !isEstimated || percentFromLogs == true }
+    var isEmpty: Bool { used < 0.05 && (peakSession ?? 0) < 0.5 && !hitLimit && (tokens?.weighted ?? 0) <= 0 }
+}
+
+/// Tokens from an app's local logs.
+struct TokenCounts: Codable, Hashable {
+    var input = 0
+    var output = 0
+    var cacheWrite = 0
+    var cacheRead = 0
+
+    /// A day's size: cache reads cost about a tenth of new input, and are most of the raw total.
+    var weighted: Double { Double(input + cacheWrite + output) + 0.1 * Double(cacheRead) }
+    var total: Int { input + output + cacheWrite + cacheRead }
+
+    static func + (a: TokenCounts, b: TokenCounts) -> TokenCounts {
+        TokenCounts(input: a.input + b.input, output: a.output + b.output,
+                    cacheWrite: a.cacheWrite + b.cacheWrite, cacheRead: a.cacheRead + b.cacheRead)
+    }
 }
 
 /// How full a day was, compared with an even share of the limit (`pace`).
@@ -36,19 +71,33 @@ extension DayUsage {
     var pace: Double { 100 / UsageHistory.windowDays(window) }
 
     /// Light under 0.75 of an even day, Moderate under 1.5, Heavy above, or whenever a limit ran out.
-    var tier: DayTier {
+    var tier: DayTier { tier(typical: nil) }
+    var fill: Double { fill(typical: nil) }
+
+    /// How the day compares: with an even day's share of the limit, or, for a day estimated from
+    /// tokens only, with the person's own `typical` active day (`UsageHistory.typicalTokens`).
+    /// Same thresholds either way: under 0.75 Light, under 1.5 Moderate, above Heavy.
+    func tier(typical: Double?) -> DayTier {
         if hitLimit { return .heavy }
         if isEmpty { return .none }
-        if used < 0.75 * pace { return .light }
-        if used < 1.5 * pace { return .moderate }
+        let r = ratio(typical: typical)
+        if r < 0.75 { return .light }
+        if r < 1.5 { return .moderate }
         return .heavy
     }
 
     /// How high the water stands in the day's circle (0...1). A day that ran out is full.
-    var fill: Double {
+    func fill(typical: Double?) -> Double {
         if hitLimit { return 1 }
         if isEmpty { return 0 }
-        return min(1, max(0.12, used / (1.75 * pace)))
+        return min(1, max(0.12, ratio(typical: typical) / 1.75))
+    }
+
+    /// The day against an even day of the limit, or against a typical day's tokens.
+    private func ratio(typical: Double?) -> Double {
+        if knowsPercent { return used / pace }
+        guard let t = tokens?.weighted, let typical, typical > 0 else { return 0 }
+        return t / typical
     }
 }
 
@@ -65,8 +114,10 @@ struct AppHistory: Codable {
     /// Days by local date, "2026-11-24".
     var days: [String: DayUsage] = [:]
     var last: HistoryMark? = nil
-    /// When TAB first recorded this app. Plan check waits for two weeks of history.
+    /// When TAB first recorded this app live. Plan check waits for two weeks of history.
     var since: Date? = nil
+    /// The first day estimated from local logs (v5.1). Counts toward those two weeks.
+    var estimatedSince: Date? = nil
     /// The plan the account in use reported ("claude_max", "plus", ...), and the person's own pick.
     var reportedPlan: String? = nil
     var chosenPlan: String? = nil
@@ -78,12 +129,14 @@ struct MonthSummary {
     /// Average share of the limit used on active days.
     var averageDay: Double
     var heaviest: (date: Date, used: Double)?
+    /// Active days whose share of the limit is known (not estimated from tokens only).
+    var knownDays = 0
 }
 
 @MainActor
 final class UsageHistory: ObservableObject {
     /// How long days are kept (AK: "TAB keeps 6 months of history").
-    static let keepMonths = 6
+    nonisolated static let keepMonths = 6
 
     @Published private(set) var apps: [String: AppHistory] = [:]
 
@@ -123,7 +176,8 @@ final class UsageHistory: ObservableObject {
         if let last = h.last, at <= last.at { return }
         let used = max(0, min(100, 100 - long.percentLeft))
         let key = Self.key(at)
-        var day = h.days[key] ?? DayUsage(window: long.label)
+        // A live reading on a day that only had an estimate starts that day afresh: live wins.
+        var day = h.days[key].flatMap { $0.isEstimated ? nil : $0 } ?? DayUsage(window: long.label)
 
         if let last = h.last, last.account == account, last.label == long.label {
             day.used += Self.delta(from: last, used: used, resetsAt: long.resetsAt)
@@ -183,9 +237,14 @@ final class UsageHistory: ObservableObject {
 
     func day(_ id: String, _ date: Date) -> DayUsage? { apps[id]?.days[Self.key(date)] }
 
-    /// Days recorded so far (since the first reading).
+    /// The first day TAB knows anything about: the first live reading or the first estimated day.
+    func firstDay(_ id: String) -> Date? {
+        [apps[id]?.since, apps[id]?.estimatedSince].compactMap { $0 }.min()
+    }
+
+    /// Days recorded so far (since the first reading, or the first day estimated from logs).
     func daysRecorded(_ id: String, now: Date = Date()) -> Int {
-        guard let s = apps[id]?.since else { return 0 }
+        guard let s = firstDay(id) else { return 0 }
         return max(0, Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: s),
                                                       to: Calendar.current.startOfDay(for: now)).day ?? 0) + 1
     }
@@ -195,7 +254,7 @@ final class UsageHistory: ObservableObject {
     func months(_ id: String, now: Date = Date()) -> [Date] {
         let cal = Calendar.current
         let thisMonth = Self.monthStart(now)
-        let first = apps[id]?.since.map(Self.monthStart) ?? thisMonth
+        let first = firstDay(id).map(Self.monthStart) ?? thisMonth
         return (0..<Self.keepMonths).compactMap { cal.date(byAdding: .month, value: -$0, to: thisMonth) }
             .filter { $0 >= first }
     }
@@ -204,34 +263,94 @@ final class UsageHistory: ObservableObject {
         let cal = Calendar.current
         let start = Self.monthStart(month)
         guard let range = cal.range(of: .day, in: .month, for: start) else { return MonthSummary(activeDays: 0, averageDay: 0, heaviest: nil) }
-        var active = 0, total = 0.0
+        var active = 0, known = 0, total = 0.0
         var heaviest: (Date, Double)? = nil
+        var heaviestTokens: (Date, Double)? = nil
         for d in range {
             guard let date = cal.date(byAdding: .day, value: d - 1, to: start), let u = day(id, date), !u.isEmpty else { continue }
             active += 1
+            if let t = u.tokens?.weighted, heaviestTokens == nil || t >= heaviestTokens!.1 { heaviestTokens = (date, t) }
+            // Days estimated from tokens only have no share of the limit: they count as active, but
+            // the average and the heaviest day use the days whose share is known.
+            guard u.knowsPercent else { continue }
+            known += 1
             total += u.used
             // A tie goes to the later day, the one people remember.
             if heaviest == nil || u.used >= heaviest!.1 { heaviest = (date, u.used) }
         }
-        return MonthSummary(activeDays: active, averageDay: active > 0 ? total / Double(active) : 0,
-                            heaviest: heaviest.map { (date: $0.0, used: $0.1) })
+        // A month of estimated days only: its heaviest day by tokens.
+        let top = heaviest.map { (date: $0.0, used: $0.1) } ?? heaviestTokens.map { (date: $0.0, used: 0) }
+        return MonthSummary(activeDays: active, averageDay: known > 0 ? total / Double(known) : 0,
+                            heaviest: top, knownDays: known)
     }
 
     /// Use of the long limit in the last `weeks` 7-day blocks ending today, newest first. A block
     /// with fewer than 5 recorded days is left out, so a half-recorded week doesn't look light.
+    /// A day counts as recorded when TAB tracked it live, or its logs held the share of the limit
+    /// (Codex). Days estimated from tokens only don't: a share of 0 would make a week look light.
     func weeklyTotals(_ id: String, weeks: Int = 4, now: Date = Date()) -> [Double] {
         let cal = Calendar.current
         let today = cal.startOfDay(for: now)
-        let since = apps[id]?.since.map { cal.startOfDay(for: $0) } ?? today
+        let since = apps[id]?.since.map { cal.startOfDay(for: $0) } ?? cal.date(byAdding: .day, value: 1, to: today)!
         return (0..<weeks).compactMap { w -> Double? in
             var sum = 0.0, covered = 0
             for i in 0..<7 {
-                guard let d = cal.date(byAdding: .day, value: -(w * 7 + i), to: today), d >= since else { continue }
+                guard let d = cal.date(byAdding: .day, value: -(w * 7 + i), to: today) else { continue }
+                let u = day(id, d)
+                if d >= since {
+                    if u?.isEstimated == true && u?.percentFromLogs != true { continue }
+                } else if !(u?.isEstimated == true && u?.percentFromLogs == true) {
+                    continue
+                }
                 covered += 1
-                sum += day(id, d)?.used ?? 0
+                sum += u?.used ?? 0
             }
             return covered >= 5 ? sum : nil
         }
+    }
+
+    /// A typical active day for an app, in weighted tokens: the median of its days with tokens.
+    /// Days estimated from Claude Code's logs are compared with it (they have no share of a limit).
+    func typicalTokens(_ id: String) -> Double? {
+        let v = (apps[id]?.days.values.compactMap { $0.tokens?.weighted }.filter { $0 > 0 }) ?? []
+        guard !v.isEmpty else { return nil }
+        return PlanAdvice.median(v)
+    }
+
+    /// Merges days estimated from local logs (v5.1). A day TAB tracked live is never touched, nor
+    /// today or any day after the first live reading. An estimated day is replaced only when the
+    /// logs still cover it, so a log the app deleted later doesn't erase an earlier import.
+    /// Running it again with the same logs changes nothing. Returns how many days changed.
+    @discardableResult
+    func mergeEstimated(_ id: String, days new: [String: DayUsage], now: Date = Date()) -> Int {
+        if new.isEmpty && apps[id] == nil { return 0 }
+        var h = apps[id] ?? AppHistory()
+        let cal = Calendar.current
+        let firstLive = h.since.map { cal.startOfDay(for: $0) } ?? cal.startOfDay(for: now)
+        let limitKey = Self.key(min(firstLive, cal.startOfDay(for: now)))
+        guard let cutoff = cal.date(byAdding: .month, value: -(Self.keepMonths - 1), to: Self.monthStart(now)) else { return 0 }
+        let cutKey = Self.key(cutoff)
+        var changed = 0
+        for (key, var d) in new where key < limitKey && key >= cutKey {
+            if let old = h.days[key], !old.isEstimated { continue }   // tracked live: untouched
+            d.estimated = true
+            if h.days[key] != d { h.days[key] = d; changed += 1 }
+        }
+        let firstKey = h.days.filter { $0.value.isEstimated }.keys.min()
+        let first = firstKey.flatMap { Self.date(fromKey: $0) }
+        if h.estimatedSince != first { h.estimatedSince = first }
+        if changed > 0 || apps[id] == nil || apps[id]?.estimatedSince != h.estimatedSince {
+            apps[id] = h
+            scheduleSave()
+        }
+        return changed
+    }
+
+    /// Noon on a "yyyy-MM-dd" day, in this Mac's time zone.
+    static func date(fromKey k: String) -> Date? {
+        let p = k.split(separator: "-").compactMap { Int($0) }
+        guard p.count == 3 else { return nil }
+        return Calendar.current.date(from: DateComponents(year: p[0], month: p[1], day: p[2], hour: 12))
     }
 
     /// The highest session peak and the days a limit ran out, over the last 30 days.

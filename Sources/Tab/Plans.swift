@@ -120,6 +120,9 @@ enum PlanCatalog {
 struct PlanAdvice {
     enum Verdict: Equatable {
         case needsHistory(days: Int)   // fewer than 14 days recorded
+        /// 14 days are there, but only estimated from tokens (Claude Code's logs), which say nothing
+        /// about the share of a limit. Waits for 5 days of TAB's own readings in one week (v5.1).
+        case needsReadings(days: Int)
         case unknownPlan               // ask "Which plan are you on?"
         case notCompared               // team/enterprise plans, or apps with no catalog
         case goodFit
@@ -189,6 +192,13 @@ struct PlanAdvice {
 
         let days = history.daysRecorded(app, now: now)
         if days < minimumDays { a.verdict = .needsHistory(days: days); return a }
+        if weeks.isEmpty {
+            let live = history.apps[app]?.since.map { s in
+                (Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: s), to: Calendar.current.startOfDay(for: now)).day ?? 0) + 1
+            } ?? 0
+            a.verdict = .needsReadings(days: min(max(live, 0), 5))
+            return a
+        }
         guard let cur = current else {
             let teamOrUnknown = h?.reportedPlan != nil && reported.isEmpty
             a.verdict = teamOrUnknown ? .notCompared : .unknownPlan

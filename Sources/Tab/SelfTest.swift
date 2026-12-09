@@ -222,6 +222,7 @@ enum SelfTest {
         check("Apps connected before v4 get one account each",
               migratedStore.accounts["claude"]?.count == 1 && migratedStore.accounts["codex"]?.first?.source == "auto")
         historyChecks()
+        importChecks()
         check("Emails never reach the log",
               Diagnostics.clean("claude: maya.chen@gmail.com signed in, 200") == "claude: <email> signed in, 200"
               && !Diagnostics.clean("x maya@brightpixel.co").contains("@"))
@@ -736,6 +737,187 @@ enum SelfTest {
               && PlanAdvice(current: nil, verdict: .goodFit, usualWeek: 85).useLabel == "Near the limit")
     }
 
+    /// Past activity from local logs (v5.1), on small fixture logs in a temporary folder: a reply
+    /// split over two lines, a reply repeated by a resumed session, a broken line, a day boundary
+    /// in a time zone ahead of UTC, a second import, and a day TAB tracked live. Nothing here
+    /// touches the real logs or the real history.
+    private static func importChecks() {
+        let fm = FileManager.default
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("tab-selftest-import-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tmp) }
+        let cal = Calendar.current
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let today = cal.startOfDay(for: Date())
+        // Day A at 12:00 and 23:30, day B at 00:30, local time: an hour apart, two days.
+        let dayA = cal.date(byAdding: .day, value: -10, to: today)!
+        let aNoon = dayA.addingTimeInterval(12 * 3600), aLate = dayA.addingTimeInterval(23.5 * 3600)
+        let bEarly = cal.date(byAdding: .day, value: 1, to: dayA)!.addingTimeInterval(0.5 * 3600)
+        let keyA = HistoryImport.dayKey(aLate), keyB = HistoryImport.dayKey(bEarly)
+        func json(_ o: [String: Any]) -> String {
+            String(data: try! JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]), encoding: .utf8)!
+        }
+        func write(_ lines: [String], _ path: String) {
+            let u = tmp.appendingPathComponent(path)
+            try? fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? (lines.joined(separator: "\n") + "\n").write(to: u, atomically: true, encoding: .utf8)
+        }
+
+        // Claude Code.
+        func reply(_ id: String, _ at: Date, session: String, input: Int, output: Int, write w: Int = 0, read r: Int = 0,
+                   model: String = "claude-opus-5-5", text: String = "a reply") -> String {
+            json(["type": "assistant", "timestamp": iso.string(from: at), "sessionId": session, "requestId": "req_" + id,
+                  "uuid": UUID().uuidString,
+                  "message": ["id": "msg_" + id, "model": model, "role": "assistant",
+                              "content": [["type": "text", "text": text]],
+                              "usage": ["input_tokens": input, "output_tokens": output,
+                                        "cache_creation_input_tokens": w, "cache_read_input_tokens": r] as [String: Any]] as [String: Any]])
+        }
+        let r1 = reply("1", aLate, session: "s1", input: 100, output: 50, write: 1000, read: 10000, text: "first block")
+        let r1b = reply("1", aLate, session: "s1", input: 100, output: 50, write: 1000, read: 10000, text: "second block")
+        let longAgo = cal.date(byAdding: .month, value: -9, to: today)!
+        write([json(["type": "user", "timestamp": iso.string(from: aLate), "message": ["content": "what's my usage?"]]),
+               r1, r1b,
+               reply("2", bEarly, session: "s1", input: 200, output: 100),
+               "{\"type\":\"assistant\",\"usage\": broken",
+               reply("syn", bEarly, session: "s1", input: 0, output: 0, model: "<synthetic>"),
+               reply("old", longAgo, session: "s1", input: 9999, output: 9999)],
+              "claude/projects/-Users-x-proj/s1.jsonl")
+        // A resumed session copies reply 1 into its own file, then adds reply 3.
+        write([r1, reply("3", aNoon, session: "s2", input: 10, output: 10, model: "claude-sonnet-4-6")],
+              "claude/projects/-Users-x-proj/s2.jsonl")
+        let claudeRoot = tmp.appendingPathComponent("claude/projects")
+        let c = HistoryImport.readClaude(root: claudeRoot)
+        let a = c.days[keyA], b = c.days[keyB]
+        check("Import: Claude Code replies split over lines and repeated by a resumed session count once",
+              a?.tokens == TokenCounts(input: 110, output: 60, cacheWrite: 1000, cacheRead: 10000) && a?.logSessions == 2)
+        check("Import: Claude Code days follow this Mac's time zone (23:30 and 00:30 are two days)",
+              keyA != keyB && b?.tokens == TokenCounts(input: 200, output: 100, cacheWrite: 0, cacheRead: 0) && b?.logSessions == 1)
+        check("Import: broken lines, \"<synthetic>\" replies, user text and days older than 6 months are skipped",
+              c.days.count == 2 && c.report.files == 2 && c.report.unreadableFiles == 0)
+        check("Import: a day's model is the one with the most tokens, and every day is marked estimated",
+              a?.model == "claude-opus-5-5" && a?.isEstimated == true && b?.isEstimated == true && a?.knowsPercent == false)
+        // The same moments in Tokyo (UTC+9), where 23:30 and 00:30 local fall on one UTC date.
+        do {
+            var tokyo = Calendar(identifier: .gregorian)
+            tokyo.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+            let tDay = tokyo.date(byAdding: .day, value: -10, to: tokyo.startOfDay(for: Date()))!
+            let late = tDay.addingTimeInterval(23.5 * 3600), early = tDay.addingTimeInterval(24.5 * 3600)
+            write([reply("t1", late, session: "t", input: 1, output: 1), reply("t2", early, session: "t", input: 2, output: 2)],
+                  "tokyo/projects/p/t.jsonl")
+            HistoryImport.zoneForTests = tokyo.timeZone
+            let t = HistoryImport.readClaude(root: tmp.appendingPathComponent("tokyo/projects"))
+            let k1 = HistoryImport.dayKey(late), k2 = HistoryImport.dayKey(early)
+            HistoryImport.zoneForTests = nil
+            var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(identifier: "UTC")!
+            check("Import: days are local days, even when two of them share a UTC date (Tokyo)",
+                  utc.isDate(late, inSameDayAs: early) && k1 != k2 && t.days[k1]?.tokens?.input == 1 && t.days[k2]?.tokens?.input == 2)
+        }
+        let tiny = HistoryImport.readClaude(root: claudeRoot, chunk: 7)
+        check("Import: reading in small chunks gives the same days", tiny.days == c.days)
+
+        // Codex.
+        let reset = Date(timeIntervalSince1970: (bEarly.timeIntervalSince1970 / 60).rounded() * 60 + 3 * 86400)
+        func tokenCount(_ at: Date, total: (Int, Int, Int), last: (Int, Int, Int), week: Double) -> String {
+            json(["timestamp": iso.string(from: at), "type": "event_msg",
+                  "payload": ["type": "token_count",
+                              "info": ["total_token_usage": ["input_tokens": total.0, "cached_input_tokens": total.1, "output_tokens": total.2],
+                                       "last_token_usage": ["input_tokens": last.0, "cached_input_tokens": last.1, "output_tokens": last.2]] as [String: Any],
+                              "rate_limits": ["primary": ["used_percent": 5, "window_minutes": 300] as [String: Any],
+                                              "secondary": ["used_percent": week, "window_minutes": 10080,
+                                                            "resets_at": reset.timeIntervalSince1970] as [String: Any]]] as [String: Any]])
+        }
+        let meta = json(["timestamp": iso.string(from: aLate), "type": "session_meta", "payload": ["id": "sess-1", "cwd": "/x"]])
+        let ctx = json(["timestamp": iso.string(from: aLate), "type": "turn_context", "payload": ["model": "gpt-5-codex"]])
+        let e1 = tokenCount(aLate, total: (1000, 400, 100), last: (1000, 400, 100), week: 20)
+        let e2 = tokenCount(bEarly, total: (1500, 600, 150), last: (500, 200, 50), week: 30)
+        write([meta, ctx, e1, e1, json(["type": "response_item", "payload": ["content": "token_count in a message"]]), e2],
+              "codex/sessions/2030/01/01/rollout-a.jsonl")
+        write([meta, e2], "codex/archived_sessions/rollout-a-copy.jsonl")   // the same session again
+        write(["compressed"], "codex/sessions/2030/01/02/rollout-b.jsonl.zst")
+        var report = ImportReport(app: "codex", folder: "")
+        let codexRoots = [tmp.appendingPathComponent("codex/sessions"), tmp.appendingPathComponent("codex/archived_sessions")]
+        let files = HistoryImport.logFiles(in: codexRoots, since: HistoryImport.cutoff(now: Date()), report: &report)
+        let times = HistoryImport.Timestamps()
+        let events = files.flatMap { HistoryImport.codexEvents($0, times: times) ?? [] }
+        let x = HistoryImport.codexDays(events)
+        check("Import: Codex running totals count once per session, even repeated or in an archived copy",
+              x[keyA]?.tokens == TokenCounts(input: 600, output: 100, cacheWrite: 0, cacheRead: 400)
+              && x[keyB]?.tokens == TokenCounts(input: 300, output: 50, cacheWrite: 0, cacheRead: 200)
+              && x[keyA]?.logSessions == 1 && x[keyA]?.model == "gpt-5-codex")
+        check("Import: Codex limits in the logs give the day's share, through the live rules",
+              x[keyB].map { abs($0.used - 10) < 0.01 && $0.percentFromLogs == true && $0.knowsPercent } == true
+              && x[keyA]?.used == 0)
+        check("Import: compressed Codex files are counted as skipped, not read", report.compressedSkipped == 1 && files.count == 2)
+
+        // Merging: estimated, never over a live day or today, and the same twice.
+        let h = UsageHistory(file: nil)
+        let liveAt = cal.date(byAdding: .day, value: -3, to: today)!.addingTimeInterval(10 * 3600)
+        func week(_ used: Double) -> [UsageLimit] { [UsageLimit(kind: .long, label: "Week", percentLeft: 100 - used, resetsAt: liveAt.addingTimeInterval(4 * 86400))] }
+        h.record("claude", account: "a", limits: week(10), at: liveAt)
+        h.record("claude", account: "a", limits: week(14), at: liveAt.addingTimeInterval(600))
+        let liveKey = HistoryImport.dayKey(liveAt), todayKey = HistoryImport.dayKey(Date())
+        let liveBefore = h.apps["claude"]?.days[liveKey]
+        var incoming = c.days
+        incoming[liveKey] = DayUsage(tokens: TokenCounts(input: 5))
+        incoming[todayKey] = DayUsage(tokens: TokenCounts(input: 5))
+        let first = h.mergeEstimated("claude", days: incoming)
+        let afterFirst = h.apps["claude"]
+        let second = h.mergeEstimated("claude", days: incoming)
+        check("Import: a day TAB tracked live, and today, are never touched",
+              h.apps["claude"]?.days[liveKey] == liveBefore && liveBefore?.isEstimated == false && h.apps["claude"]?.days[todayKey] == nil)
+        check("Import: running it again changes nothing", first == 2 && second == 0
+              && h.apps["claude"]?.days == afterFirst?.days && h.apps["claude"]?.estimatedSince == afterFirst?.estimatedSince)
+        _ = h.mergeEstimated("claude", days: [keyB: c.days[keyB]!])
+        check("Import: a day whose log was deleted since stays", h.day("claude", aLate) != nil)
+        check("Import: estimated days count toward the history's first day and its months",
+              h.firstDay("claude").map { HistoryImport.dayKey($0) } == keyA && h.daysRecorded("claude") >= 11)
+        check("Import: an empty import of an app with no history adds nothing", { let e = UsageHistory(file: nil); e.mergeEstimated("x", days: [:]); return e.apps.isEmpty }())
+
+        // Levels for days with tokens only: against the person's own typical day.
+        let t100 = DayUsage(estimated: true, tokens: TokenCounts(input: 100))
+        check("Import: token days are Light, Moderate or Heavy against a typical day",
+              DayUsage(estimated: true, tokens: TokenCounts(input: 50)).tier(typical: 100) == .light
+              && t100.tier(typical: 100) == .moderate
+              && DayUsage(estimated: true, tokens: TokenCounts(input: 200)).tier(typical: 100) == .heavy
+              && abs(t100.fill(typical: 100) - 1 / 1.75) < 0.001 && t100.tier(typical: nil) == .light
+              && TokenCounts(input: 10, output: 5, cacheWrite: 5, cacheRead: 100).weighted == 30)
+        check("Import: a day estimated from tokens shows no share of the limit, and This month doesn't average it",
+              { let s = h.summary("claude", month: aLate); return s.activeDays >= 1 && (s.knownDays == 0 || HistoryImport.dayKey(aLate).prefix(7) == liveKey.prefix(7)) }())
+
+        // Plan check: token-only weeks never pass for a share of the plan.
+        let pc = UsageHistory(file: nil)
+        var many: [String: DayUsage] = [:]
+        for i in 1...25 { many[HistoryImport.dayKey(cal.date(byAdding: .day, value: -i, to: today)!.addingTimeInterval(12 * 3600))] = DayUsage(tokens: TokenCounts(input: 1000)) }
+        pc.mergeEstimated("claude", days: many)
+        pc.notePlan("claude", reported: "default_claude_max_5x")
+        check("Plan check counts estimated days toward two weeks, then waits for TAB's own readings",
+              pc.daysRecorded("claude") >= 14 && PlanAdvice.make(app: "claude", history: pc).verdict == .needsReadings(days: 0))
+        let pg = UsageHistory(file: nil)
+        var gpt: [String: DayUsage] = [:]
+        for i in 1...25 { gpt[HistoryImport.dayKey(cal.date(byAdding: .day, value: -i, to: today)!.addingTimeInterval(12 * 3600))] = DayUsage(used: 8, percentFromLogs: true) }
+        pg.mergeEstimated("codex", days: gpt)
+        check("Plan check uses Codex days whose logs had the share of the limit", pg.weeklyTotals("codex").count >= 3)
+
+        // Messages: never silent.
+        let missing = HistoryImport.readClaude(root: tmp.appendingPathComponent("nothing-here"))
+        check("Import: no logs says so", missing.report.folderMissing && missing.report.message.hasPrefix("No Claude Code logs"))
+        let locked = tmp.appendingPathComponent("locked")
+        try? fm.createDirectory(at: locked, withIntermediateDirectories: true)
+        try? fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        let noAccess = HistoryImport.readClaude(root: locked)
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path)
+        check("Import: a folder TAB can't read says so", noAccess.report.folderUnreadable && noAccess.report.message.hasPrefix("TAB couldn't read"))
+        check("Import: sample stores never read anyone's logs", {
+            let st = Store.historyPreview()
+            var ran = true
+            let sem = DispatchSemaphore(value: 0)
+            Task { ran = !(await st.importPastActivity()).isEmpty; sem.signal() }
+            while sem.wait(timeout: .now()) == .timedOut { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            return !ran
+        }())
+    }
+
     /// `TAB --snapshots <folder>` saves pictures of the main screens so the design can be
     /// checked against Figma without a person taking screenshots.
     static func snapshots(to dir: String) {
@@ -830,6 +1012,13 @@ enum SelfTest {
             let v = UsageHistoryPage(store: hist, back: {}, startApp: "codex", now: today, selected: nov24, hovered: day)
             shot(v, tall(v), "v5-15-tooltip-" + n)
         }
+        // Past activity (v5.1): live days, then days estimated from Claude Code's logs.
+        let past = Store.pastActivityPreview()
+        let estDay = Calendar.current.date(byAdding: .day, value: -13, to: today)!
+        let pastPage = UsageHistoryPage(store: past, back: {}, startApp: "claude", now: today, selected: estDay,
+                                        hovered: Calendar.current.date(byAdding: .day, value: -8, to: today)!)
+        shot(pastPage, tall(pastPage), "v5.1-past-activity")
+        shot(pastPage, tall(pastPage), "v5.1-past-activity-light", light: true)
         let gptPlans = PlansPage(store: hist, history: hist.history, app: "codex", now: today, back: {})
         shot(gptPlans, tall(gptPlans), "v5-17-chatgpt-plans")
         shot(PopoverView(store: red, openSettings: {}, openConnect: { _, _ in }), NSSize(width: 340, height: 470), "dev-popover-red")

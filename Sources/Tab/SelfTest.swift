@@ -42,6 +42,27 @@ enum SelfTest {
         check("Codex 90% used = 10% left", abs((codex.last?.percentLeft ?? 0) - 10) < 0.01)
         check("Codex reset time computed", codex.first?.resetsAt != nil)
 
+        // The plan each service already reports (v5). Undocumented fields: odd values give nil.
+        let profileReply: [String: Any] = ["account": ["email": "maya@brightpixel.co", "has_claude_max": true] as [String: Any],
+                                           "organization": ["rate_limit_tier": "default_claude_max_20x", "organization_type": "claude_max"]]
+        let profile = ClaudeProvider.parseProfile(profileReply)
+        check("Claude profile gives the email and the rate limit tier", profile.email == "maya@brightpixel.co" && profile.plan == "default_claude_max_20x")
+        check("Claude profile falls back to the organization type, then the account flags",
+              ClaudeProvider.parseProfile(["organization": ["organization_type": "claude_pro"]]).plan == "claude_pro"
+              && ClaudeProvider.parseProfile(["account": ["has_claude_max": true]]).plan == "claude_max"
+              && ClaudeProvider.parseProfile(["account": ["has_claude_pro": true, "has_claude_max": false]]).plan == "claude_pro"
+              && ClaudeProvider.parseProfile(["organization": ["rate_limit_tier": 5]]).plan == nil
+              && ClaudeProvider.parseProfile(["organization": ["rate_limit_tier": "max <script>"]]).plan == nil
+              && ClaudeProvider.parseProfile([:]).plan == nil)
+        check("Claude Code's credential gives its plan",
+              ClaudeProvider.codePlan(["claudeAiOauth": ["accessToken": "x", "rateLimitTier": "default_claude_max_5x", "subscriptionType": "max"]]) == "default_claude_max_5x"
+              && ClaudeProvider.codePlan(["claudeAiOauth": ["subscriptionType": "pro"]]) == "pro"
+              && ClaudeProvider.codePlan(["claudeAiOauth": ["subscriptionType": NSNull()]]) == nil)
+        let whamReply: [String: Any] = ["plan_type": "prolite", "rate_limit": ["primary_window": ["used_percent": 3, "limit_window_seconds": 18000] as [String: Any]]]
+        check("ChatGPT usage reply gives plan_type", CodexProvider.plan(usage: whamReply) == "prolite"
+              && CodexProvider.plan(usage: ["plan_type": ["x": 1]]) == nil && CodexProvider.plan(usage: [:]) == nil)
+        check("ChatGPT id token gives chatgpt_plan_type",
+              CodexProvider.plan(claims: ["https://api.openai.com/auth": ["chatgpt_plan_type": "Plus"]]) == "plus" && CodexProvider.plan(claims: nil) == nil)
         let cursorReply: [String: Any] = ["totalPercentUsed": 30, "billingCycleEnd": "1893456000000"]
         let cursor = CursorProvider.parse(cursorReply)
         check("Cursor reply gives 70% left", abs((cursor?.first?.percentLeft ?? 0) - 70) < 0.01)

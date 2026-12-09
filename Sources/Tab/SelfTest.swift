@@ -237,6 +237,24 @@ enum SelfTest {
         // Every screen can be built and laid out without crashing.
         check("Popover lays out", fits(PopoverView(store: store, openSettings: {}, openConnect: { _, _ in })))
         check("Onboarding lays out", fits(OnboardingView(store: store, finish: {})))
+        // Usage history (v5) on a sample store: memory only, never the real diary.
+        let histStore = Store.historyPreview()
+        check("Usage history lays out", fits(UsageHistoryPage(store: histStore, back: {}, now: Store.figmaToday))
+              && fits(UsageHistoryPage(store: histStore, back: {}, startApp: "codex", now: Store.figmaToday)))
+        check("Plans page lays out", fits(PlansPage(store: histStore, history: histStore.history, app: "claude", back: {}))
+              && fits(PlansPage(store: histStore, history: histStore.history, app: "codex", back: {})))
+        check("The sample history store never saves", !histStore.history.savesToDisk)
+        let entryRow = NSHostingView(rootView: HStack {
+            Button {} label: { ButtonText("Usage history", systemImage: "calendar") }.secondaryButton()
+            Spacer(minLength: 8)
+            Button {} label: { ButtonText("Add app", systemImage: "plus") }.secondaryButton()
+        }.fixedSize()).fittingSize
+        check("Usage history and Add app fit one 308pt row", entryRow.width <= 308)
+        let noApps = Store.preview(apps: [:])
+        check("Removing an app removes its history", {
+            let st = Store.historyPreview(); st.disconnect("claude")
+            return st.history.apps["claude"] == nil && st.history.apps["codex"] != nil && noApps.connected.isEmpty
+        }())
         check("Settings lays out", fits(SettingsView(store: store)))
         check("Quick view lays out", fits(QuickView(store: store)))
         check("Connect sheet lays out", fits(ConnectSheet(store: store, app: AIApp(id: "claude", name: "Claude", category: "Chat", appURL: nil, supported: true, credentialFound: true, hint: "", source: "test"), done: {})))
@@ -784,6 +802,36 @@ enum SelfTest {
         let yellow = Store.preview(apps: ["claude": 32, "codex": 88, "cursor": 70])
         let red = Store.preview(apps: ["claude": 62, "codex": 8])
         shot(PopoverView(store: yellow, openSettings: {}, openConnect: { _, _ in }), NSSize(width: 340, height: 470), "dev-popover-yellow")
+
+        // Usage history (v5), drawn on the Figma's day so they compare with docs/usage-history/figma/popovers-2x.
+        func tall<V: View>(_ v: V) -> NSSize {
+            NSSize(width: 340, height: ceil(NSHostingView(rootView: v.frame(width: 340)).fittingSize.height))
+        }
+        let today = Store.figmaToday
+        let nov24 = Calendar.current.date(byAdding: .day, value: -5, to: today)!
+        let nov19 = Calendar.current.date(byAdding: .day, value: -10, to: today)!
+        let hist = Store.historyPreview()
+        let entry = PopoverView(store: hist, openSettings: {}, openConnect: { _, _ in })
+        shot(entry, NSSize(width: 340, height: 400), "v5-14-popover-usage-history-button")
+        for light in [false, true] {
+            let tag = light ? "-light" : ""
+            let claude = UsageHistoryPage(store: hist, back: {}, startApp: "claude", now: today, selected: nov24)
+            shot(claude, tall(claude), "v5-15-usage-history-claude" + tag, light: light)
+            let gpt = UsageHistoryPage(store: hist, back: {}, startApp: "codex", now: today, selected: nov24)
+            shot(gpt, tall(gpt), "v5-15-usage-history-chatgpt" + tag, light: light)
+            let hover = UsageHistoryPage(store: hist, back: {}, startApp: "claude", now: today, selected: nov24, hovered: nov19)
+            shot(hover, tall(hover), "v5-15-usage-history-claude-hovering-a-day" + tag, light: light)
+            let plans = PlansPage(store: hist, history: hist.history, app: "claude", now: today, back: {})
+            shot(plans, tall(plans), "v5-17-claude-plans" + tag, light: light)
+        }
+        // The tooltip on the top row and at both sides, and the plans page for ChatGPT.
+        for (n, d) in [("top-left", 28), ("top-right", 23), ("bottom-left", 0)] {
+            let day = Calendar.current.date(byAdding: .day, value: -d, to: today)!
+            let v = UsageHistoryPage(store: hist, back: {}, startApp: "codex", now: today, selected: nov24, hovered: day)
+            shot(v, tall(v), "v5-15-tooltip-" + n)
+        }
+        let gptPlans = PlansPage(store: hist, history: hist.history, app: "codex", now: today, back: {})
+        shot(gptPlans, tall(gptPlans), "v5-17-chatgpt-plans")
         shot(PopoverView(store: red, openSettings: {}, openConnect: { _, _ in }), NSSize(width: 340, height: 470), "dev-popover-red")
         shot(DetailView(store: yellow, id: "claude", back: {}), NSSize(width: 340, height: 440), "dev-detail")
         shot(DetailView(store: yellow, id: "cursor", back: {}), NSSize(width: 340, height: 440), "dev-detail-monthly")

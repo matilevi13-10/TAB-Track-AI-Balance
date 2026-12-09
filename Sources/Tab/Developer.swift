@@ -103,6 +103,7 @@ extension StatusItemController {
         m.addItem(devItem("Connect sheet", #selector(devConnect)))
         m.addItem(devItem("Intro callout", #selector(devIntro)))
         m.addItem(devItem("Quick view", #selector(devQuick)))
+        m.addItem(devItem("Usage history (sample)", #selector(devHistory)))
 
         m.addItem(.separator())
         m.addItem(sectionTitle("Fake states"))
@@ -144,6 +145,8 @@ extension StatusItemController {
 
     @objc private func devIntro() { showIntro() }
     @objc private func devQuick() { dev?.quickView() }
+    /// The usage history page on a sample store (v5). Never fills the real diary.
+    @objc private func devHistory() { showHistorySample() }
     @objc private func devWhite() { store.devFake(.allGood) }
     @objc private func devYellow() { store.devFake(.low) }
     @objc private func devRed() { store.devFake(.almostOut) }

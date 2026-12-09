@@ -307,6 +307,17 @@ enum SelfTest {
             abs(b.minX - a.minX) < 1 && (abs(b.maxY - a.maxY) < 1 || abs(b.minY - a.minY) < 1)
         } } ?? false
         check("The open popover stays put when the pill turns into the icon (AK)", samePlace)
+        // A click while the popover is still fading out must open it again, not be lost.
+        bar.popover.performClose(nil)
+        bar.toggle(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+        check("A click while the popover closes opens it again",
+              bar.popover.isShown && bar.popover.contentViewController?.view.window?.isVisible == true)
+        bar.popover.performClose(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        bar.toggle(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        check("A click after the popover closed opens it", bar.popover.isShown)
         bar.popover.performClose(nil)
         let iconWidth = bar.item.length
         let anchorAtIcon = anchorX()

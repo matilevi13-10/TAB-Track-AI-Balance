@@ -75,8 +75,27 @@ final class StatusItemController: NSObject {
         host.autoresizingMask = [.width, .height]
         configureButton()
         popover.behavior = .transient
-        NotificationCenter.default.addObserver(forName: NSPopover.didCloseNotification, object: popover, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.anchorPanel.orderOut(nil) }
+        // Delivered right away (queue nil), not queued for later: a late "did close" could hide the
+        // anchor under a popover that has just opened again, and a click would then do nothing.
+        NotificationCenter.default.addObserver(forName: NSPopover.willCloseNotification, object: popover, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.closing = true
+                self.closingSince = Date()
+                self.closedBy = NSApp.currentEvent?.timestamp
+            }
+        }
+        NotificationCenter.default.addObserver(forName: NSPopover.didCloseNotification, object: popover, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.closing = false
+                if self.openWhenClosed {
+                    self.openWhenClosed = false
+                    self.showPopover()
+                } else if !self.popover.isShown {
+                    self.anchorPanel.orderOut(nil)
+                }
+            }
         }
         popover.animates = true
         let hosting = NSHostingController(rootView: PopoverView(
@@ -111,7 +130,9 @@ final class StatusItemController: NSObject {
         b.addSubview(host)
         b.target = self
         b.action = #selector(toggle(_:))
-        b.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        // On press, like every other menu bar item. On release, a click was lost when the slot
+        // resized under the pointer (pill turns, refreshes) between press and release.
+        b.sendAction(on: [.leftMouseDown, .rightMouseDown])
         b.setAccessibilityLabel("Track AI Balance")
         // Quick look on hover, in a glass tip (the system tooltip is slow and not Liquid Glass).
         b.toolTip = nil
@@ -353,18 +374,58 @@ final class StatusItemController: NSObject {
     @objc private func menuWelcome() { showWelcome() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
 
+    /// True from the popover's "will close" until its "did close", while it fades out.
+    private var closing = false
+    /// The event that made the popover close, to tell a click that closed it from a new click.
+    private var closedBy: TimeInterval?
+    /// A click came while the popover was fading out: open it as soon as the fade ends.
+    private var openWhenClosed = false
+    private var closingSince = Date.distantPast
+
+    /// Open and on screen, not fading out or left behind without a window.
+    private var popoverIsOpen: Bool {
+        popover.isShown && !closing && popover.contentViewController?.view.window?.isVisible == true
+    }
+
+    /// Takes the popover down at once, with no fade, so it can open again straight away.
+    private func closeNow() {
+        popover.animates = false
+        popover.close()
+        popover.animates = true
+        closing = false
+    }
+
     @objc func toggle(_ sender: Any?) {
         hoverWork?.cancel()
         tip.hide()
-        if let e = NSApp.currentEvent, e.type == .rightMouseUp || e.modifierFlags.contains(.control) {
-            if popover.isShown { popover.performClose(nil) }
+        let e = NSApp.currentEvent
+        let fromIcon = sender is NSStatusBarButton
+        if fromIcon, let e, e.type == .rightMouseDown || e.type == .rightMouseUp || e.modifierFlags.contains(.control) {
+            if popover.isShown { closeNow() }
             showMenu()
             return
         }
-        if popover.isShown {
+        // macOS closes a transient popover on any press outside it, the icon included. When this
+        // same press just closed it, the person meant to close it: leave it closed.
+        if fromIcon, let e, let t = closedBy, e.timestamp == t, !popover.isShown || closing {
+            return
+        }
+        if popoverIsOpen {
             popover.performClose(sender)
             return
         }
+        // Shown with no window: clear it first. Still fading out from an earlier close: macOS
+        // finishes that close even over a new show, so open once it ends. Before, such a click
+        // only closed it again, so nothing opened.
+        // A fade lasts a fraction of a second; if "did close" never came, don't wait for it.
+        if closing && Date().timeIntervalSince(closingSince) > 1 { closeNow() }
+        if popover.isShown && !closing { closeNow() }
+        closedBy = nil
+        if closing { openWhenClosed.toggle(); return }   // a second click while waiting cancels
+        showPopover()
+    }
+
+    private func showPopover() {
         guard let b = item.button else { return }
         Task { await store.refreshIfOld() }
         // Tabs always start on the default view from "Usage monitoring" (AK); a pill can still

@@ -68,6 +68,13 @@ final class Store: ObservableObject {
     /// The latest numbers for each account, by app and account id. `snapshots` holds the account in use.
     @Published var accountSnapshots: [String: [String: ProviderSnapshot]] = [:]
     @Published var accountErrors: [String: [String: String]] = [:]
+    /// The plan each account last reported (v5), by app and account id. Memory only.
+    var accountPlans: [String: [String: String]] = [:]
+
+    /// Usage history (v5): what each app used per day, built from the readings above. Only the real
+    /// store saves it; previews, sample stores and the self-test keep it in memory. Same test as
+    /// `onboardingDone` (`defaults === .standard`), so a preview never creates the shared store.
+    lazy var history = UsageHistory(file: (defaults === UserDefaults.standard && !Store.isPreview) ? UsageHistory.defaultFile : nil)
 
     /// The four first-open tips in the popover (v4) were shown once.
     @Published var tipsSeen: Bool { didSet { defaults.set(tipsSeen, forKey: "tipsSeen") } }
@@ -389,6 +396,8 @@ final class Store: ObservableObject {
         accountSnapshots[id] = nil
         accountErrors[id] = nil
         snapshots[id] = nil
+        accountPlans[id] = nil
+        history.remove(id)   // removing an app removes its history too (v5)
         errors[id] = nil
         needsApproval.remove(id)
         if id == "claude" { ClaudeDesktop.forget() }
@@ -519,7 +528,7 @@ final class Store: ObservableObject {
             if accs.count <= 1 {
                 let acc = accs.first ?? Account(id: "auto", email: nil, source: "auto", order: 0)
                 let r = try await p.read(source: acc.source, interactive: interactive)
-                setReading(id, account: acc.id, limits: r.limits, at: Date(), email: r.email)
+                setReading(id, account: acc.id, limits: r.limits, at: Date(), email: r.email, plan: r.plan)
             } else {
                 try await refreshAccounts(id, provider: p, accounts: accs, interactive: interactive)
             }

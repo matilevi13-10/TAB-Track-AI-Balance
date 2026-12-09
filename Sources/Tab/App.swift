@@ -229,7 +229,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// A normal quit, however quick, is not a failed launch.
-    func applicationWillTerminate(_ notification: Notification) { LaunchGuard.succeeded() }
+    func applicationWillTerminate(_ notification: Notification) {
+        Store.shared.history.flush()   // usage history (v5) saves a few seconds after a reading
+        LaunchGuard.succeeded()
+    }
 
     /// Shows the most useful thing: onboarding, the popover, or Settings when the icon is hidden.
     func showSomething() {

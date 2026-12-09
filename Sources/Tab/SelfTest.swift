@@ -200,6 +200,7 @@ enum SelfTest {
         md.removePersistentDomain(forName: migrateSuite)
         check("Apps connected before v4 get one account each",
               migratedStore.accounts["claude"]?.count == 1 && migratedStore.accounts["codex"]?.first?.source == "auto")
+        historyChecks()
         check("Emails never reach the log",
               Diagnostics.clean("claude: maya.chen@gmail.com signed in, 200") == "claude: <email> signed in, 200"
               && !Diagnostics.clean("x maya@brightpixel.co").contains("@"))
@@ -530,6 +531,170 @@ enum SelfTest {
 
         print(failures.isEmpty ? "All \(passed) checks passed." : "\(failures.count) of \(passed + failures.count) checks failed: \(failures.joined(separator: "; "))")
         return failures.isEmpty
+    }
+
+    /// Usage history and Plan check (v5): every rule in docs/usage-history/DATA_AND_LOGIC.md that
+    /// can be checked without the network. Memory-only histories: nothing here writes the file.
+    private static func historyChecks() {
+        let cal = Calendar.current
+        let noon = cal.date(from: DateComponents(year: 2030, month: 1, day: 8, hour: 12))!
+        let weekEnd = noon.addingTimeInterval(3 * 86400)
+        let nextWeekEnd = cal.date(byAdding: .day, value: 7, to: weekEnd)!
+        func week(_ used: Double, resets: Date?, session: Double? = nil, sessionReset: Date? = nil) -> [UsageLimit] {
+            var l = [UsageLimit(kind: .long, label: "Week", percentLeft: 100 - used, resetsAt: resets)]
+            if let session { l.insert(UsageLimit(kind: .short, label: "5 hours", percentLeft: 100 - session, resetsAt: sessionReset), at: 0) }
+            return l
+        }
+        func near(_ a: Double?, _ b: Double) -> Bool { abs((a ?? -1) - b) < 0.01 }
+
+        let h = UsageHistory(file: nil)
+        h.record("claude", account: "a", limits: week(10, resets: weekEnd), at: noon)
+        check("History: the first reading is only a starting point", h.day("claude", noon)?.used == 0)
+        h.record("claude", account: "a", limits: week(16, resets: weekEnd), at: noon.addingTimeInterval(600))
+        check("History: use between two readings counts", near(h.day("claude", noon)?.used, 6))
+        h.record("claude", account: "a", limits: week(15.8, resets: weekEnd.addingTimeInterval(90)), at: noon.addingTimeInterval(1200))
+        check("History: a small dip is not counted as use", near(h.day("claude", noon)?.used, 6))
+        h.record("claude", account: "a", limits: week(30, resets: weekEnd), at: noon.addingTimeInterval(300))
+        check("History: a reading older than the last one is ignored", near(h.day("claude", noon)?.used, 6))
+        var est = week(40, resets: weekEnd); est[0].isEstimate = true
+        h.record("claude", account: "a", limits: est, at: noon.addingTimeInterval(1500))
+        check("History: estimates are ignored", near(h.day("claude", noon)?.used, 6))
+        let after = weekEnd.addingTimeInterval(600)
+        h.record("claude", account: "a", limits: week(3, resets: nextWeekEnd), at: after)
+        check("History: a new week counts what was used since it reset", near(h.day("claude", after)?.used, 3))
+        h.record("claude", account: "b", limits: week(50, resets: nextWeekEnd), at: after.addingTimeInterval(600))
+        check("History: switching accounts never counts the other account's total", near(h.day("claude", after)?.used, 3))
+        h.record("claude", account: "b", limits: week(52, resets: nextWeekEnd), at: after.addingTimeInterval(1200))
+        check("History: after a switch the new account counts from its own starting point", near(h.day("claude", after)?.used, 5))
+
+        // No reset times: a fall of more than 5 points is a new window; a smaller one is a correction.
+        let m = UsageHistory(file: nil)
+        func month(_ used: Double) -> [UsageLimit] { [UsageLimit(kind: .only, label: "Month", percentLeft: 100 - used, resetsAt: nil)] }
+        m.record("cursor", account: "auto", limits: month(40), at: noon)
+        m.record("cursor", account: "auto", limits: month(38), at: noon.addingTimeInterval(600))
+        m.record("cursor", account: "auto", limits: month(41), at: noon.addingTimeInterval(1200))
+        check("History: with no reset time a small dip is a correction", near(m.day("cursor", noon)?.used, 3))
+        m.record("cursor", account: "auto", limits: month(4), at: noon.addingTimeInterval(1800))
+        check("History: with no reset time a big fall starts a new window", near(m.day("cursor", noon)?.used, 7))
+        check("History: a monthly app's even day is about 3.3%", m.day("cursor", noon).map { abs($0.pace - 100 / 30.4) < 0.01 } == true
+              && DayUsage(used: 2, window: "Month").tier == .light && DayUsage(used: 4, window: "Month").tier == .moderate)
+
+        // Sessions: the highest point, windows counted by reset time (±2 minutes is one window), ran out.
+        let s = UsageHistory(file: nil)
+        let r1 = noon.addingTimeInterval(2 * 3600)
+        s.record("claude", account: "a", limits: week(10, resets: weekEnd, session: 20, sessionReset: r1), at: noon)
+        s.record("claude", account: "a", limits: week(11, resets: weekEnd, session: 35, sessionReset: r1.addingTimeInterval(60)), at: noon.addingTimeInterval(600))
+        s.record("claude", account: "a", limits: week(12, resets: weekEnd, session: 25, sessionReset: r1.addingTimeInterval(5 * 3600)), at: noon.addingTimeInterval(4 * 3600))
+        let sd = s.day("claude", noon)
+        check("History: a day keeps its highest session and counts its session windows",
+              near(sd?.peakSession, 35) && sd?.sessions == 2 && sd?.hitLimit == false)
+        s.record("claude", account: "a", limits: week(13, resets: weekEnd, session: 99.6, sessionReset: r1.addingTimeInterval(5 * 3600)), at: noon.addingTimeInterval(5 * 3600))
+        check("History: a limit that runs out marks the day", s.day("claude", noon)?.hitLimit == true && s.day("claude", noon)?.fill == 1)
+
+        // Tiers and water (an even day of a week is 100/7 ≈ 14.3).
+        check("History: Light, Moderate and Heavy days",
+              DayUsage(used: 5).tier == .light && DayUsage(used: 12).tier == .moderate
+              && DayUsage(used: 22).tier == .heavy && DayUsage(used: 1, hitLimit: true).tier == .heavy
+              && DayUsage().tier == .none && DayUsage(used: 10.7).tier == .light && DayUsage(used: 10.8).tier == .moderate)
+        check("History: water height is used / (1.75 × an even day), between 12% and full",
+              abs(DayUsage(used: 12.5).fill - 0.5) < 0.001 && abs(DayUsage(used: 0.5).fill - 0.12) < 0.001
+              && DayUsage(used: 40).fill == 1 && DayUsage().fill == 0)
+
+        // Months, pruning and removing.
+        let mh = UsageHistory(file: nil)
+        mh.fillSample("claude")
+        let months = mh.months("claude")
+        check("History: the month menu offers this month and the months before it, at most 6, newest first",
+              months.first == UsageHistory.monthStart(Date()) && months.last == UsageHistory.monthStart(mh.apps["claude"]!.since!)
+              && months.count <= 6 && months == months.sorted(by: >))
+        let summary = mh.summary("claude", month: Date())
+        check("History: This month counts active days, the average and the heaviest day",
+              summary.activeDays > 0 && summary.averageDay > 0 && summary.heaviest != nil)
+        mh.remove("claude")
+        check("History: removing an app removes its history", mh.apps["claude"] == nil)
+        let old = UsageHistory(file: nil)
+        let longAgo = cal.date(byAdding: .month, value: -8, to: Date())!
+        old.record("claude", account: "a", limits: week(10, resets: nil), at: longAgo)
+        old.record("claude", account: "a", limits: week(12, resets: nil), at: longAgo.addingTimeInterval(600))
+        old.record("claude", account: "a", limits: week(14, resets: nil), at: Date())
+        check("History: days older than 6 months are pruned", old.day("claude", longAgo) == nil && old.day("claude", Date()) != nil)
+        check("History: sample data never goes into a saved diary",
+              { let saved = UsageHistory(file: URL(fileURLWithPath: "/dev/null/never")); saved.fillSample("claude"); return saved.apps.isEmpty }())
+        check("History: previews and sample stores keep it in memory only", !Store.preview(apps: ["claude": 50]).history.savesToDisk)
+        check("History: the file lives in Application Support under the app's bundle id",
+              UsageHistory.defaultFile.path.hasSuffix("Library/Application Support/\(Bundle.main.bundleIdentifier ?? "TAB")/usage-history.json"))
+        check("History: day keys follow the local calendar", UsageHistory.key(noon) == "2030-01-08")
+
+        // Plans.
+        check("Plans: Claude tiers map to Max and Ultra, a bare \"max\" asks",
+              PlanCatalog.candidates(app: "claude", reported: "default_claude_max_5x").map(\.id) == ["claude.max"]
+              && PlanCatalog.candidates(app: "claude", reported: "default_claude_max_20x").map(\.id) == ["claude.ultra"]
+              && PlanCatalog.candidates(app: "claude", reported: "claude_max").count == 2
+              && PlanCatalog.candidates(app: "claude", reported: "max").count == 2
+              && PlanCatalog.candidates(app: "claude", reported: "pro").map(\.id) == ["claude.pro"]
+              && PlanCatalog.candidates(app: "claude", reported: "claude_team").isEmpty
+              && PlanCatalog.candidates(app: "claude", reported: "claude_enterprise").isEmpty)
+        check("Plans: ChatGPT plus and prolite map, a bare \"pro\" asks",
+              PlanCatalog.candidates(app: "codex", reported: "plus").map(\.id) == ["codex.plus"]
+              && PlanCatalog.candidates(app: "codex", reported: "prolite").map(\.id) == ["codex.pro5x"]
+              && PlanCatalog.candidates(app: "codex", reported: "pro").count == 2
+              && PlanCatalog.candidates(app: "codex", reported: "team").isEmpty)
+        check("Plans: odd or missing plan values never crash and ask instead",
+              PlanCatalog.candidates(app: "claude", reported: nil).isEmpty && PlanCatalog.candidates(app: "codex", reported: "").isEmpty
+              && PlanCatalog.candidates(app: "codex", reported: "x\u{0}y").isEmpty && PlanCatalog.plans("cursor").isEmpty)
+        check("Plans: current names (Max and Ultra, not Max 5x and 20x)",
+              PlanCatalog.plans("claude").map(\.name) == ["Free", "Pro", "Max", "Ultra"]
+              && PlanCatalog.plan("claude.ultra")?.noSessionLimit == true)
+
+        // Plan check.
+        let sc = UsageHistory(file: nil); sc.fillSample("claude")
+        let claudeAdvice = PlanAdvice.make(app: "claude", history: sc)
+        check("Plan check: the sample Max user is told Pro saves 80%",
+              claudeAdvice.verdict == .switchDown(to: PlanCatalog.plan("claude.pro")!, savePercent: 80)
+              && claudeAdvice.useLabel == "Very low use")
+        check("Plan check: what you get for what you pay ($14 of $100 on Max, $14 of $20 on Pro)",
+              Int(claudeAdvice.dollarsUsed.rounded()) == 14
+              && claudeAdvice.projected(PlanCatalog.plan("claude.pro")!).map { Int(($0.usual * 20 / 100).rounded()) } == 14)
+        let sg = UsageHistory(file: nil); sg.fillSample("codex")
+        let gptAdvice = PlanAdvice.make(app: "codex", history: sg)
+        check("Plan check: the sample Plus user is a good fit", gptAdvice.verdict == .goodFit && gptAdvice.useLabel == "Good use")
+        let fresh = UsageHistory(file: nil)
+        fresh.record("claude", account: "a", limits: week(5, resets: weekEnd), at: noon)
+        check("Plan check waits for two weeks of history",
+              PlanAdvice.make(app: "claude", history: fresh, now: noon).verdict == .needsHistory(days: 1))
+        let unknown = UsageHistory(file: nil); unknown.fillSample("claude"); unknown.notePlan("claude", reported: "claude_max")
+        check("Plan check asks when the plan could be Max or Ultra", PlanAdvice.make(app: "claude", history: unknown).verdict == .unknownPlan)
+        unknown.choosePlan("claude", planID: "claude.max")
+        check("Plan check: the person's own pick wins", PlanAdvice.make(app: "claude", history: unknown).current?.id == "claude.max")
+        let team = UsageHistory(file: nil); team.fillSample("claude"); team.notePlan("claude", reported: "claude_team")
+        check("Plan check doesn't compare team plans", PlanAdvice.make(app: "claude", history: team).verdict == .notCompared)
+        // Running out on Pro: three weeks that fill the weekly limit, and a 5-hour limit that ran
+        // out on 3 more days (6 in all). Plan check suggests the cheapest bigger plan that fits (Max).
+        let heavy = UsageHistory(file: nil)
+        let start = cal.date(from: DateComponents(year: 2030, month: 3, day: 4))!
+        var lastDay = start
+        for i in 0..<21 {
+            let day = cal.date(byAdding: .day, value: i, to: start)!
+            let reset = cal.date(byAdding: .day, value: (i / 7 + 1) * 7, to: start)!
+            let base = Double(i % 7) * 16
+            let ranOut = i % 7 == 3
+            heavy.record("claude", account: "a", limits: week(base, resets: reset), at: day.addingTimeInterval(9 * 3600))
+            heavy.record("claude", account: "a", limits: week(base + 16, resets: reset, session: ranOut ? 100 : 40,
+                                                              sessionReset: day.addingTimeInterval(20 * 3600)), at: day.addingTimeInterval(18 * 3600))
+            lastDay = day.addingTimeInterval(19 * 3600)
+        }
+        heavy.notePlan("claude", reported: "claude_pro")
+        let up = PlanAdvice.make(app: "claude", history: heavy, now: lastDay)
+        check("Plan check: running out suggests the cheapest bigger plan that fits",
+              { if case .switchUp(let p, let days) = up.verdict { return p.id == "claude.max" && days == 6 }; return false }()
+              && up.busiestWeek >= 95 && up.useLabel == "Near the limit")
+        let freePlans = PlanCatalog.plans("codex").filter { $0.weekly == nil }.map(\.id)
+        check("Plan check never suggests plans with unpublished limits", freePlans == ["codex.free", "codex.go"]
+              && !PlanAdvice(current: PlanCatalog.plan("codex.plus"), verdict: .goodFit, usualWeek: 1, busiestWeek: 1).fits(PlanCatalog.plan("codex.free")!))
+        check("Plan check use labels", PlanAdvice(current: nil, verdict: .goodFit, usualWeek: 24).useLabel == "Very low use"
+              && PlanAdvice(current: nil, verdict: .goodFit, usualWeek: 59).useLabel == "Good use"
+              && PlanAdvice(current: nil, verdict: .goodFit, usualWeek: 84).useLabel == "Heavy use"
+              && PlanAdvice(current: nil, verdict: .goodFit, usualWeek: 85).useLabel == "Near the limit")
     }
 
     /// `TAB --snapshots <folder>` saves pictures of the main screens so the design can be

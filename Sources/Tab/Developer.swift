@@ -169,6 +169,9 @@ extension StatusItemController {
         UserDefaults.standard.set(true, forKey: Rename.movedKey)
         if let r = retired { UserDefaults.standard.set(r, forKey: Keychain.retiredKey) }
         UserDefaults.standard.synchronize()
+        // Usage history (v5) goes too: drop any waiting save, then delete the file.
+        store.history.clearAll()
+        try? FileManager.default.removeItem(at: UsageHistory.defaultFile)
         Diagnostics.logNow("developer: start fresh")
         // Reopen after this copy has quit, so the single-copy check doesn't stop it.
         let path = Bundle.main.bundlePath

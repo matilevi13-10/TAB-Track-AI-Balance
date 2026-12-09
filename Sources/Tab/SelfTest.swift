@@ -675,8 +675,8 @@ enum SelfTest {
               && PlanCatalog.candidates(app: "claude", reported: "claude_enterprise").isEmpty)
         check("Plans: ChatGPT plus and prolite map, a bare \"pro\" asks",
               PlanCatalog.candidates(app: "codex", reported: "plus").map(\.id) == ["codex.plus"]
-              && PlanCatalog.candidates(app: "codex", reported: "prolite").map(\.id) == ["codex.pro5x"]
-              && PlanCatalog.candidates(app: "codex", reported: "pro").count == 2
+              && PlanCatalog.candidates(app: "codex", reported: "prolite").map(\.id) == ["codex.pro100"]
+              && PlanCatalog.candidates(app: "codex", reported: "pro").count == 3
               && PlanCatalog.candidates(app: "codex", reported: "team").isEmpty)
         check("Plans: odd or missing plan values never crash and ask instead",
               PlanCatalog.candidates(app: "claude", reported: nil).isEmpty && PlanCatalog.candidates(app: "codex", reported: "").isEmpty
@@ -728,7 +728,7 @@ enum SelfTest {
               { if case .switchUp(let p, let days) = up.verdict { return p.id == "claude.max" && days == 6 }; return false }()
               && up.busiestWeek >= 95 && up.useLabel == "Near the limit")
         let freePlans = PlanCatalog.plans("codex").filter { $0.weekly == nil }.map(\.id)
-        check("Plan check never suggests plans with unpublished limits", freePlans == ["codex.free", "codex.go"]
+        check("Plan check never suggests plans with unpublished limits", freePlans == ["codex.free", "codex.go", "codex.pro100", "codex.pro200", "codex.pro500"]
               && !PlanAdvice(current: PlanCatalog.plan("codex.plus"), verdict: .goodFit, usualWeek: 1, busiestWeek: 1).fits(PlanCatalog.plan("codex.free")!))
         check("Plan check use labels", PlanAdvice(current: nil, verdict: .goodFit, usualWeek: 24).useLabel == "Very low use"
               && PlanAdvice(current: nil, verdict: .goodFit, usualWeek: 59).useLabel == "Good use"

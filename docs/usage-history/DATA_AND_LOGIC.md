@@ -58,15 +58,16 @@ The water height is `min(1, max(0.12, used / (1.75 × even day)))`, or full when
 
 | App | Plan | Price (monthly) | Weekly allowance | 5-hour allowance |
 |---|---|---|---|---|
-| Claude | Free | $0 | ≈0.2× Pro (TAB's estimate: "Pro gives at least 5x more usage per session than Free") | ≈0.2× |
+| Claude | Free | $0 | ≈0.2× Pro (TAB's estimate; Anthropic only says "Limited") | ≈0.2× |
 | Claude | Pro | $20 ($17/mo billed yearly) | 1× (base) | 1× |
 | Claude | Max | $100 | 5× Pro | 5× Pro |
 | Claude | Ultra | $200 | 10× Pro | **no 5-hour limit** (verified accounts) |
 | ChatGPT | Free | $0 | not published | not published |
 | ChatGPT | Go | $8 | not published | not published |
 | ChatGPT | Plus | $20 | 1× (base) | 1× |
-| ChatGPT | Pro 5x | $100 | 5× Plus | 5× |
-| ChatGPT | Pro 20x | $200 | 20× Plus | 20× |
+| ChatGPT | Pro 100 | $100 | not published ("more usage") | not published |
+| ChatGPT | Pro 200 | $200 | not published | not published |
+| ChatGPT | Pro 500 | $500 | not published | not published |
 
 **Ultra was called "Max 20x" until late October 2026,** and Max was "Max 5x". The Figma plans frame still shows the old names.
 
@@ -75,7 +76,7 @@ The water height is `min(1, max(0.12, used / (1.75 × even day)))`, or full when
 - Max plan: https://support.claude.com/en/articles/11049741 ("five times the Pro plan's usage every five hours and every week")
 - Ultra plan: https://support.claude.com/en/articles/17728952 (Max 20x renamed Ultra; 10× Pro weekly; no 5-hour limit for verified accounts; $200)
 - Pro plan: https://support.claude.com/en/articles/8325606 ($20/month US)
-- ChatGPT Pro tiers: https://help.openai.com/en/articles/9793128 (Pro $100 = 5× Plus, Pro $200 = 20× Plus; Plus $20)
+- ChatGPT Pro tiers: https://help.openai.com/en/articles/9793128 (Pro 100 $100, Pro 200 $200, Pro 500 $500; each "includes more usage" than the one below, no multiple of Plus given. Re-checked Dec 8, 2026: the 5×/20× multiples are no longer published, so TAB doesn't compare Pro tiers.)
 - ChatGPT Go: https://openai.com/index/introducing-chatgpt-go ($8/month US)
 - ChatGPT pricing: https://chatgpt.com/pricing
 
@@ -100,8 +101,8 @@ The water height is `min(1, max(0.12, used / (1.75 × even day)))`, or full when
 | `pro` (Claude) | Pro |
 | team / enterprise | not compared |
 | `plus` | Plus |
-| `prolite` | Pro 5x |
-| bare `pro` (ChatGPT) | **ask** (Pro 5x or Pro 20x) |
+| `prolite` | Pro 100 |
+| bare `pro` (ChatGPT) | **ask** (Pro 100, 200 or 500) |
 
 The person's own pick (Plan check menu or right-click) always wins over what the service reports.
 

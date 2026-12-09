@@ -28,8 +28,8 @@ enum PlanCatalog {
 
     /// claude.com/pricing, Dec 2026: Pro $20 (or $17 a month billed yearly), Max $100 with 5x Pro
     /// every 5 hours and every week, Ultra $200 with 10x Pro every week and no 5-hour limit for
-    /// verified accounts. Ultra was called Max 20x until late October 2026. Free gets about a fifth
-    /// of Pro per session ("Pro gives at least 5x more usage per 5-hour session than Free").
+    /// verified accounts. Ultra was called Max 20x until late October 2026. Anthropic gives no number
+    /// for Free ("Limited"; Pro has "more usage per session"), so Free's fifth of Pro is TAB's estimate.
     static let claude: [Plan] = [
         Plan(id: "claude.free", app: "claude", name: "Free", monthlyPrice: 0, weekly: 0.2, session: 0.2, approximate: true),
         Plan(id: "claude.pro", app: "claude", name: "Pro", monthlyPrice: 20, weekly: 1, session: 1),
@@ -37,15 +37,18 @@ enum PlanCatalog {
         Plan(id: "claude.ultra", app: "claude", name: "Ultra", monthlyPrice: 200, weekly: 10, session: nil, noSessionLimit: true),
     ]
 
-    /// chatgpt.com/pricing and help.openai.com "What is ChatGPT Pro?", Dec 2026: Go $8, Plus $20,
-    /// Pro $100 with 5x Plus, Pro $200 with 20x Plus. OpenAI doesn't publish Free or Go limits as a
-    /// multiple of Plus, so TAB doesn't compare them.
+    /// help.openai.com "What is ChatGPT Pro?" and openai.com (ChatGPT Go), checked Dec 8, 2026: Go $8,
+    /// Plus $20, and Pro in three tiers, Pro 100 ($100), Pro 200 ($200) and Pro 500 ($500). OpenAI
+    /// only says each Pro tier "includes more usage" than the one below, with no multiple of Plus,
+    /// and publishes no Free or Go limits either. So TAB compares none of them; their rows say so.
+    /// (Until late 2026 OpenAI described the $100 and $200 tiers as 5x and 20x Plus.)
     static let chatgpt: [Plan] = [
         Plan(id: "codex.free", app: "codex", name: "Free", monthlyPrice: 0, weekly: nil, session: nil),
         Plan(id: "codex.go", app: "codex", name: "Go", monthlyPrice: 8, weekly: nil, session: nil),
         Plan(id: "codex.plus", app: "codex", name: "Plus", monthlyPrice: 20, weekly: 1, session: 1),
-        Plan(id: "codex.pro5x", app: "codex", name: "Pro 5x", monthlyPrice: 100, weekly: 5, session: 5),
-        Plan(id: "codex.pro20x", app: "codex", name: "Pro 20x", monthlyPrice: 200, weekly: 20, session: 20),
+        Plan(id: "codex.pro100", app: "codex", name: "Pro 100", monthlyPrice: 100, weekly: nil, session: nil),
+        Plan(id: "codex.pro200", app: "codex", name: "Pro 200", monthlyPrice: 200, weekly: nil, session: nil),
+        Plan(id: "codex.pro500", app: "codex", name: "Pro 500", monthlyPrice: 500, weekly: nil, session: nil),
     ]
 
     static func plans(_ app: String) -> [Plan] {
@@ -100,9 +103,11 @@ enum PlanCatalog {
             case "free": return p("codex.free")
             case "go": return p("codex.go")
             case "plus": return p("codex.plus")
-            case "prolite", "pro_lite", "pro5x", "pro_5x": return p("codex.pro5x")
-            // "pro" has meant the $200 plan; since the $100 tier arrived it may mean either. Ask.
-            case "pro": return p("codex.pro5x") + p("codex.pro20x")
+            case "prolite", "pro_lite", "pro5x", "pro_5x", "pro100", "pro_100": return p("codex.pro100")
+            case "pro200", "pro_200": return p("codex.pro200")
+            case "pro500", "pro_500": return p("codex.pro500")
+            // "pro" has meant the $200 plan; since the other tiers arrived it may mean any of them. Ask.
+            case "pro": return p("codex.pro100") + p("codex.pro200") + p("codex.pro500")
             default: return []
             }
         default:

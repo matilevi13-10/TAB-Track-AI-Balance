@@ -52,6 +52,19 @@ extension Store {
         return s
     }
 
+    /// The day the usage history screens are drawn on in Figma: Sunday, November 29, 2026.
+    nonisolated static let figmaToday = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 29, hour: 12)) ?? Date()
+
+    /// A sample store with Claude and ChatGPT and their sample usage history (v5), for previews,
+    /// the Developer menu and snapshots. Memory only: a preview store's history has no file.
+    static func historyPreview(now: Date = figmaToday) -> Store {
+        let s = preview(apps: ["claude": 24, "codex": 88])
+        s.connected = ["claude", "codex"]
+        s.history.fillSample("claude", now: now)
+        s.history.fillSample("codex", now: now)
+        return s
+    }
+
     /// Sample accounts for the v4 screens: two Claude sign-ins (and two ChatGPT ones when asked),
     /// the work one low and the personal one with room. Dummy emails only.
     func addSampleAccounts(_ id: String, first: Double = 24, second: Double = 81) {

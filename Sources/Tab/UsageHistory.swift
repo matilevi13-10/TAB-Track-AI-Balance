@@ -364,8 +364,9 @@ extension UsageHistory {
         // Points of the weekly limit per tier. Claude is on Max and barely uses it (the design's
         // "Very low use, change to save 80%"); ChatGPT is on Plus and uses it well ("Good use").
         // Claude comes out at a usual week of 14% of Max, which is 70% of Pro (screen 17's numbers).
-        // ChatGPT's top tier is 20, not 22: at 22 a usual week is 61% of Plus, which reads "Heavy use".
-        let points: [Double] = id == "claude" ? [0, 0.5, 1, 11, 22] : [0, 4, 8, 13, 20]
+        // ChatGPT's lightest tier is 3, not 4: at 4 a usual week is 61% of Plus, which reads
+        // "Heavy use" instead of the design's "Good use". 22 keeps its heavy days red.
+        let points: [Double] = id == "claude" ? [0, 0.5, 1, 11, 22] : [0, 3, 8, 13, 22]
         let peakPerTier: Double = id == "claude" ? 4 : 21
         let cal = Calendar.current
         var h = AppHistory()

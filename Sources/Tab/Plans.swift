@@ -72,6 +72,9 @@ enum PlanCatalog {
 
     static func siteName(_ app: String) -> String { app == "claude" ? "claude.ai" : "chatgpt.com" }
 
+    /// Where the prices come from, for the plans page's note.
+    static func pricesSite(_ app: String) -> String { app == "claude" ? "claude.com" : "chatgpt.com" }
+
     /// The plans a reported plan string can mean. One plan: TAB knows it. Several or none: the
     /// Plan check card asks the person once ("Which plan are you on?").
     /// Claude reports `organization.rate_limit_tier` ("default_claude_max_5x",

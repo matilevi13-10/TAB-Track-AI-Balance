@@ -18,6 +18,11 @@ public enum TabMain {
             exit(1)
         }
         if args.contains("--self-test") { exit(SelfTest.run() ? 0 : 1) }
+        #if DEBUG
+        // Reads this Mac's Claude Code and Codex logs and prints what an import would add, per
+        // month. Counts only; writes nothing (v5.1).
+        if args.contains("--import-dry-run") { HistoryImport.dryRun(); exit(0) }
+        #endif
         if buildTools, let i = args.firstIndex(of: "--snapshots"), i + 1 < args.count { SelfTest.snapshots(to: args[i + 1]); exit(0) }
 
         // TAB's windows never use tabs. This also stops macOS from trying to index window tabs,
@@ -214,6 +219,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if store.onboardingDone {
             Task { await store.refreshAll() }
+            // Past activity from local logs, once per app (v5.1). Reading never blocks the menu bar.
+            Task { await store.autoImportPastActivity() }
             // If macOS hid the menu bar icon, say so instead of looking like nothing opened.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.ensureMenuBarIcon(openSettingsIfHidden: true) }
         } else {
